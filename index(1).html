@@ -1,0 +1,157 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>SpeedPulse: internet speed test</title>
+<style>
+:root{color-scheme:light dark;--bg:#eef3fb;--ink:#10213f;--mute:#546580;--line:#c5d2e8;--go:#1f55d6}
+@media (prefers-color-scheme:dark){:root{--bg:#0e1a33;--ink:#eaf1ff;--mute:#9fb0cf;--line:#2b3d63;--go:#4c7dff}}
+body{margin:0;min-height:100vh;display:grid;place-items:center;background:var(--bg);color:var(--ink);font-family:system-ui,sans-serif}
+main{width:min(92vw,440px);text-align:center;padding:24px 0}
+h1{font-size:1.4rem}
+#big{font-size:6rem;font-weight:200;font-variant-numeric:tabular-nums;line-height:1.1}
+#status{color:var(--mute);min-height:2.8em}
+.track{height:6px;background:var(--line)}
+#bar{height:100%;width:0;background:var(--go)}
+dl{display:grid;grid-template-columns:repeat(3,1fr);margin:28px 0;border-block:1px solid var(--line)}
+dl div{padding:14px 0}
+dt{color:var(--mute);font-size:.85rem}
+dd{margin:4px 0 0;font-size:1.4rem}
+button{font:inherit;font-weight:600;padding:14px 40px;border:0;border-radius:99px;background:var(--go);color:#fff;cursor:pointer}
+button:disabled{opacity:.5;cursor:wait}
+
+:root{--bg:#12103a;--ink:#f4f3ff;--mute:#b9b6e8;--line:#ffffff26;--go:#ff4fa3;color-scheme:dark}
+body{background:linear-gradient(135deg,#12103a,#35146b,#0b3f6e,#12103a) 0 0/300% 300%;animation:drift 18s ease infinite}
+@keyframes drift{50%{background-position:100% 100%}}
+.gauge{position:relative;width:min(100%,300px);margin:auto}
+.gauge svg{width:100%;transform:rotate(135deg)}
+.gauge circle{fill:none;stroke-width:14;stroke-linecap:round;stroke:var(--line);stroke-dasharray:75 100}
+.gauge #arc{stroke:url(#g);stroke-dasharray:0 100;transition:stroke-dasharray .4s ease,opacity .3s}
+#big{position:absolute;inset:0;display:grid;place-content:center;font-size:4rem;font-weight:700}
+body:has(button:disabled) .gauge{animation:pulse 1.4s ease-in-out infinite}
+@keyframes pulse{50%{filter:drop-shadow(0 0 18px #4fe3ff)}}
+.track{border-radius:9px;overflow:hidden}
+#bar{background:linear-gradient(90deg,#4fe3ff,#ff4fa3);transition:width .15s linear}
+dl{gap:10px;border:0}
+dl div{background:#ffffff14;border-radius:16px}
+dd{color:#4fe3ff;font-weight:700}
+button{background:linear-gradient(90deg,#c9247a,#6a3df0);box-shadow:0 8px 24px #ff4fa355;transition:transform .15s}
+button:hover:enabled{transform:scale(1.06)}
+button:focus-visible{outline:3px solid #4fe3ff;outline-offset:3px}
+@media (prefers-reduced-motion:reduce){*{animation:none!important;transition:none!important}}
+body,.gauge{animation:none!important}
+</style>
+</head>
+<body>
+<main>
+  <h1>SpeedPulse</h1>
+  <div class="gauge">
+    <svg viewBox="0 0 200 200" aria-hidden="true">
+      <defs><linearGradient id="g"><stop stop-color="#4fe3ff"/><stop offset="1" stop-color="#ff4fa3"/></linearGradient></defs>
+      <circle cx="100" cy="100" r="88" pathLength="100"/>
+      <circle id="arc" cx="100" cy="100" r="88" pathLength="100" opacity="0"/>
+    </svg>
+    <div id="big">0</div>
+  </div>
+  <p id="status" role="status">Press start to measure your connection.</p>
+  <div class="track"><div id="bar"></div></div>
+  <dl>
+    <div><dt>Ping (ms)</dt><dd id="ping">–</dd></div>
+    <div><dt>Download (Mbps)</dt><dd id="down">–</dd></div>
+    <div><dt>Upload (Mbps)</dt><dd id="up">–</dd></div>
+  </dl>
+  <button id="start">Start test</button>
+</main>
+<script>
+const API = 'https://speed.cloudflare.com';
+const $ = id => document.getElementById(id);
+const DURATION = 8000, STREAMS = 4;
+
+async function ping() {
+  const times = [];
+  for (let i = 0; i < 6; i++) {
+    const t = performance.now();
+    const r = await fetch(`${API}/__down?bytes=0`, { cache: 'no-store' });
+    if (!r.ok) throw new Error(r.status);
+    await r.arrayBuffer();
+    times.push(performance.now() - t);
+  }
+  times.sort((a, b) => a - b);
+  return times[3];
+}
+
+// Runs several transfers in parallel for a fixed time and returns Mbps.
+async function measure(direction) {
+  const stop = new AbortController();
+  const start = performance.now();
+  let bytes = 0, failed = null;
+  const speed = () => bytes * 8 / ((performance.now() - start) / 1000) / 1e6;
+  const payload = new Blob([new Uint8Array(1e6)]);
+
+  async function worker() {
+    try {
+      while (!stop.signal.aborted) {
+        if (direction === 'down') {
+          const r = await fetch(`${API}/__down?bytes=10000000`, { cache: 'no-store', signal: stop.signal });
+          if (!r.ok) throw new Error(r.status);
+          const reader = r.body.getReader();
+          for (;;) {
+            const { done, value } = await reader.read();
+            if (done) break;
+            bytes += value.length;
+          }
+        } else {
+          const r = await fetch(`${API}/__up`, { method: 'POST', body: payload, signal: stop.signal });
+          if (!r.ok) throw new Error(r.status);
+          bytes += payload.size;
+        }
+      }
+    } catch (e) {
+      if (!stop.signal.aborted) failed = e;
+    }
+  }
+
+  const tick = setInterval(() => {
+    $('big').textContent = speed().toFixed(1);
+    $('bar').style.width = Math.min(100, (performance.now() - start) / DURATION * 100) + '%';
+  }, 150);
+  const timer = setTimeout(() => stop.abort(), DURATION);
+  await Promise.all(Array.from({ length: STREAMS }, worker));
+  const result = speed();
+  clearInterval(tick);
+  clearTimeout(timer);
+  if (failed || !bytes) throw failed || new Error('No data');
+  return result;
+}
+
+$('start').onclick = async () => {
+  $('start').disabled = true;
+  ['ping', 'down', 'up'].forEach(id => $(id).textContent = '–');
+  $('big').textContent = '0';
+  $('bar').style.width = '0';
+  try {
+    $('status').textContent = 'Checking ping…';
+    $('ping').textContent = Math.round(await ping());
+    for (const [dir, label] of [['down', 'download'], ['up', 'upload']]) {
+      $('status').textContent = `Testing ${label} speed (Mbps)…`;
+      $(dir).textContent = (await measure(dir)).toFixed(1);
+    }
+    $('status').textContent = 'Test complete.';
+  } catch (e) {
+    $('status').textContent = 'The test couldn’t finish. Check your connection and try again in a minute.';
+  }
+  $('start').disabled = false;
+  $('start').textContent = 'Test again';
+};
+
+// The gauge follows the number, on a log scale up to 1000 Mbps.
+new MutationObserver(() => {
+  const v = Number($('big').textContent);
+  const fill = Math.min(1, Math.log10(v + 1) / 3) * 75;
+  $('arc').style.strokeDasharray = `${fill} 100`;
+  $('arc').style.opacity = v > 0 ? 1 : 0;
+}).observe($('big'), { childList: true });
+</script>
+</body>
+</html>
